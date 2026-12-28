@@ -1,0 +1,7 @@
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+
+# 插件运行时生成的交接文档可能包含项目资料，不随仓库提交
+Pirten交接/

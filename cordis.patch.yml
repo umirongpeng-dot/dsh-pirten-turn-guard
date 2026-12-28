@@ -1,0 +1,9 @@
+# Pirten 百轮守护 · DSH 适配版
+- insert:
+    - id: pirten-turn-guard
+      name: dsh-pirten-turn-guard
+      config:
+        enabled: true
+        protectTools: true
+        providers:
+          - pirten

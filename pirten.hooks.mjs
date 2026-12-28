@@ -1,0 +1,165 @@
+import { statSync } from 'node:fs'
+import { open } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { candidate, cleanupReadBrief, isLocalCodexUsage, selectedProviders } from './handoff.mjs'
+import { recoverWaiting, transfer } from './launch.mjs'
+
+const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')
+const usage = path.join(os.homedir(), '.config', 'magpie', 'usage.jsonl')
+
+function logError(error) {
+  const code = error.code || error.message
+  console.warn('[pirten-handoff]', /^[a-zA-Z_-]+$/.test(code) ? code : 'read-error')
+}
+
+// Start at EOF on the first live request. The usage file is appended at response time.
+// No request or response is modified. The watcher stops when traffic goes idle.
+export function followUsage(file, consume, onSuccess) {
+  let offset = statSync(file).size
+  let fragment = Buffer.alloc(0)
+  return async function readNew(now, provider) {
+    const handle = await open(file, 'r')
+    try {
+      const { size } = await handle.stat()
+      if (size < offset) {
+        offset = 0
+        fragment = Buffer.alloc(0)
+      }
+      if (size === offset) return
+      const chunk = Buffer.alloc(Math.min(size - offset, 1024 * 1024))
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, offset)
+      offset += bytesRead
+      const data = Buffer.concat([fragment, chunk.subarray(0, bytesRead)])
+      const boundary = data.lastIndexOf(10) + 1
+      fragment = Buffer.from(data.subarray(boundary))
+      for (const line of data.subarray(0, boundary).toString('utf8').split('\n')) {
+        if (!line.trim()) continue
+        let row
+        try { row = JSON.parse(line) } catch { continue }
+        const selected = provider instanceof Set ? (provider.has(row?.provider) && row.provider) : provider
+        const request = candidate(row, now, selected)
+        if (request) consume(request)
+        // A routed handoff can finish reading its brief on a different provider.
+        if (row?.status === 200 && !row.kind && isLocalCodexUsage(row)) {
+          onSuccess?.(row.session)
+        }
+      }
+    } finally {
+      await handle.close()
+    }
+  }
+}
+
+let timer, until, delay, current, settings
+const pending = new Map()
+const running = new Map()
+const checked = new Set()
+const cleaning = new Map()
+
+function scheduleCleanup(reader) {
+  if (checked.has(reader) || cleaning.has(reader)) return
+  // The gateway can finish slightly before Codex flushes its usage record.
+  const task = setTimeout(async () => {
+    try {
+      const result = await cleanupReadBrief(home, reader)
+      if (result !== 'waiting') {
+        if (checked.size >= 256) checked.delete(checked.values().next().value)
+        checked.add(reader)
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') logError(error)
+    } finally {
+      cleaning.delete(reader)
+    }
+  }, 1500)
+  cleaning.set(reader, task)
+}
+
+function schedule(request) {
+  if (!settings.enabled || !settings.providers.has(request.provider)) return
+  const prior = running.get(request.id)
+  if (prior && prior.ended >= request.ended) return
+  if (prior) prior.cancelled = true
+  clearTimeout(pending.get(request.id))
+  const task = setTimeout(async () => {
+    // Wait for the previous turn to release its launch.lock. A second 400
+    // from a real follow-up must not be lost as a duplicate.
+    if (prior) await prior.done.catch(() => {}) // logged by the original job
+    if (pending.get(request.id) !== task) return
+    pending.delete(request.id)
+    if (!settings.enabled || !settings.providers.has(request.provider)) return
+    const job = { ended: request.ended, cancelled: false }
+    running.set(request.id, job)
+    try {
+      job.done = transfer(home, { ...request, tabMode: settings.tabMode, askBranch: settings.askBranch,
+        active: () => !job.cancelled && settings.enabled && settings.providers.has(request.provider) })
+      const status = await job.done
+      console.info('[pirten-handoff]', request.id.slice(0, 8), status)
+    } catch (error) {
+      logError(error)
+    } finally {
+      if (running.get(request.id) === job) running.delete(request.id)
+    }
+  }, delay)
+  pending.set(request.id, task)
+}
+
+function stop() {
+  current = undefined
+  clearInterval(timer)
+  timer = undefined
+  for (const task of pending.values()) clearTimeout(task)
+  pending.clear()
+  for (const job of running.values()) job.cancelled = true
+  for (const task of cleaning.values()) clearTimeout(task)
+  cleaning.clear()
+}
+
+export function onRequest(_body, ctx) {
+  if (process.platform !== 'win32' || ctx.protocol !== 'responses' || (ctx.agent && ctx.agent !== 'codex')) return
+  // A new turn takes priority over a delayed transfer, even if the new turn
+  // goes to a different model and hasn't appeared in the usage log yet.
+  if (ctx.session && !ctx.kind) {
+    clearTimeout(pending.get(ctx.session))
+    pending.delete(ctx.session)
+    const job = running.get(ctx.session)
+    if (job) job.cancelled = true
+  }
+  const providers = selectedProviders(ctx.options)
+  settings = {
+    providers,
+    enabled: ctx.options?.enabled !== false,
+    tabMode: ctx.options?.tabMode === 'new' ? 'new' : 'same',
+    askBranch: ctx.options?.askBranch === true
+  }
+  if (!providers.size || !settings.enabled) {
+    stop()
+    return
+  }
+  delay = Math.max(2, Math.min(30, Number(ctx.options?.delaySeconds) || 3)) * 1000
+  until = Date.now() + 1200000
+  const key = JSON.stringify([...providers])
+  if (timer && current === key) return
+  stop()
+  current = key
+  try {
+    const readNew = followUsage(usage, schedule, scheduleCleanup)
+    void recoverWaiting(home, providers).then(results => {
+      for (const [id, status] of results) console.info('[pirten-handoff]', id, status)
+    }).catch(logError)
+    let busy = false
+    timer = setInterval(async () => {
+      if (busy) return
+      if (Date.now() > until && !pending.size && !running.size) return stop()
+      busy = true
+      try {
+        if (key === current) await readNew(Date.now(), providers)
+      } catch (error) { logError(error) }
+      finally { busy = false }
+    }, 1000)
+    timer.unref()
+  } catch (error) {
+    logError(error)
+  }
+}

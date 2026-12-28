@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Pirten百轮守护",
+    "description": "当 Pirten 因 100 轮或 250K 上限要求新开会话时，立即停止本主会话的活动子代理树，确认停机后交接分工。/pirten 查看状态，/pirten cancel 取消接续（不会恢复旧树），/pirten jixu 手动接续。支持新工具文本脱敏。",
+    "detail": "docs/DETAIL.md"
+  }
+}

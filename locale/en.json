@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Pirten turn guard",
+    "description": "When Pirten requests a new session at its 100-call or 250K limit, stop this session’s active subagent tree immediately and confirm shutdown before handoff. Check /pirten, cancel the relay (not shutdown) with /pirten cancel, or use /pirten jixu for manual handoff. Masks new tool text.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "name": "dsh-pirten-turn-guard",
+  "version": "1.9.6",
+  "private": true,
+  "type": "module",
+  "description": "Pirten 百轮守护：DSH 原生会话交接与工具文本脱敏。使用 /pirten 查看状态。",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "native-handoff.mjs",
+    "relay-guard.mjs",
+    "subagent-handoff.mjs",
+    "handoff-document.mjs",
+    "privacy.middleware.mjs",
+    "pirten.hooks.mjs",
+    "handoff.mjs",
+    "launch.mjs",
+    "same_tab.py",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "UPSTREAM-README.md"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "*"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
